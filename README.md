@@ -2,7 +2,7 @@
 
 Eventra is a full-stack event management platform where organizers can create, publish, and manage events — with AI-assisted event creation, real-time attendee tracking, and QR-code based check-in.
 
-🔗 **Live Demo:** [your-vercel-link.vercel.app](https://your-vercel-link.vercel.app)
+🔗 **Live Demo:** [your-vercel-link.vercel.app](https://ai-event-organizer-neon.vercel.app/)
 📂 **Repository:** [github.com/hritik0447/ai-event-organizer](https://github.com/hritik0447/ai-event-organizer)
 
 ---
