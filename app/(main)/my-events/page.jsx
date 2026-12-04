@@ -3,7 +3,11 @@
 import { useRouter } from "next/navigation";
 import { Plus, Loader2 } from "lucide-react";
 import Link from "next/link";
-import { useConvexQuery, useConvexMutation } from "@/hooks/use-convex-query";
+import {
+  useConvexQuery,
+  useConvexMutation,
+  getErrorMessage,
+} from "@/hooks/use-convex-query";
 import { api } from "@/convex/_generated/api";
 import { toast } from "sonner";
 
@@ -28,7 +32,7 @@ export default function MyEventsPage() {
       await deleteEvent({ eventId });
       toast.success("Event deleted successfully");
     } catch (error) {
-      toast.error(error.message || "Failed to delete event");
+      toast.error(getErrorMessage(error, "Failed to delete event"));
     }
   };
 
@@ -53,6 +57,14 @@ export default function MyEventsPage() {
             <h1 className="text-4xl font-bold mb-2">My Events</h1>
             <p className="text-muted-foreground">Manage your created events</p>
           </div>
+          {events?.length > 0 && (
+            <Button asChild className="gap-2">
+              <Link href="/create-event">
+                <Plus className="w-4 h-4" />
+                <span className="hidden sm:inline">Create Event</span>
+              </Link>
+            </Button>
+          )}
         </div>
 
         {events?.length === 0 ? (

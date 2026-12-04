@@ -31,7 +31,7 @@ export default function SearchLocationBar() {
     api.users.getCurrentUser
   );
   const { mutate: updateLocation } = useConvexMutation(
-    api.users.completeOnboarding
+    api.users.updateLocation
   );
 
   const { data: searchResults, isLoading: searchLoading } = useConvexQuery(
@@ -88,10 +88,9 @@ export default function SearchLocationBar() {
 
   const handleLocationSelect = async (city, state) => {
     try {
-      if (currentUser?.interests && currentUser?.location) {
+      if (currentUser) {
         await updateLocation({
           location: { city, state, country: "India" },
-          interests: currentUser.interests,
         });
       }
       const slug = createLocationSlug(city, state);

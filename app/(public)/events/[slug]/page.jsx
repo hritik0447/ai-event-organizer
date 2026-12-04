@@ -16,6 +16,9 @@ import {
   ExternalLink,
   Loader2,
   CheckCircle,
+  Globe,
+  CalendarPlus,
+  Settings,
 } from "lucide-react";
 import { useConvexQuery } from "@/hooks/use-convex-query";
 import { api } from "@/convex/_generated/api";
@@ -30,21 +33,47 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { getCategoryIcon, getCategoryLabel } from "@/lib/data";
 import RegisterModal from "./_components/register-modal";
 
-// Utility function to darken a color
+// Darken a hex color by `amount` (0-1).
+// The old version produced fractional channel values, which broke the
+// bit-shifting and returned invalid colors for some themes.
 function darkenColor(color, amount) {
-  const colorWithoutHash = color.replace("#", "");
-  const num = parseInt(colorWithoutHash, 16);
-  const r = Math.max(0, (num >> 16) - amount * 255);
-  const g = Math.max(0, ((num >> 8) & 0x00ff) - amount * 255);
-  const b = Math.max(0, (num & 0x0000ff) - amount * 255);
+  const num = parseInt(color.replace("#", ""), 16);
+  if (Number.isNaN(num)) return color;
+  const shift = Math.round(amount * 255);
+  const r = Math.max(0, (num >> 16) - shift);
+  const g = Math.max(0, ((num >> 8) & 0xff) - shift);
+  const b = Math.max(0, (num & 0xff) - shift);
   return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+}
+
+// Google Calendar "add event" link (no API key needed)
+function googleCalendarUrl(event) {
+  const fmt = (ms) =>
+    new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const location =
+    event.locationType === "online"
+      ? event.venue || "Online"
+      : [event.address, event.city, event.state].filter(Boolean).join(", ");
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: event.title,
+    dates: `${fmt(event.startDate)}/${fmt(event.endDate)}`,
+    details: `${event.description}\n\n${window.location.href}`,
+    location,
+  });
+  return `https://calendar.google.com/calendar/render?${params}`;
 }
 
 export default function EventDetailPage() {
   const params = useParams();
   const router = useRouter();
-  const { user } = useUser();
+  const { user, isSignedIn } = useUser();
   const [showRegisterModal, setShowRegisterModal] = useState(false);
+
+  const { data: currentUser } = useConvexQuery(
+    api.users.getCurrentUser,
+    isSignedIn ? {} : "skip"
+  );
 
   // Fetch event details
   const { data: event, isLoading } = useConvexQuery(api.events.getEventBySlug, {
@@ -54,7 +83,7 @@ export default function EventDetailPage() {
   // Check if user is already registered
   const { data: registration } = useConvexQuery(
     api.registrations.checkRegistration,
-    event?._id ? { eventId: event._id } : "skip"
+    event?._id && isSignedIn ? { eventId: event._id } : "skip"
   );
 
   const handleShare = async () => {
@@ -66,13 +95,16 @@ export default function EventDetailPage() {
           text: event.description.slice(0, 100) + "...",
           url: url,
         });
-      } catch (error) {
-        // User cancelled or error occurred
+      } catch {
+        // User cancelled the share sheet
       }
     } else {
-      // Fallback: copy to clipboard
-      navigator.clipboard.writeText(url);
-      toast.success("Link copied to clipboard!");
+      try {
+        await navigator.clipboard.writeText(url);
+        toast.success("Link copied to clipboard!");
+      } catch {
+        toast.error("Couldn't copy the link");
+      }
     }
   };
 
@@ -84,7 +116,7 @@ export default function EventDetailPage() {
     setShowRegisterModal(true);
   };
 
-  if (isLoading) {
+  if (isLoading || event === undefined) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-purple-500" />
@@ -98,7 +130,15 @@ export default function EventDetailPage() {
 
   const isEventFull = event.registrationCount >= event.capacity;
   const isEventPast = event.endDate < Date.now();
-  const isOrganizer = user?.id === event.organizerId;
+  // Compare Convex user IDs. The old code compared the Clerk user ID with
+  // the Convex organizerId, so it was always false.
+  const isOrganizer = !!currentUser && currentUser._id === event.organizerId;
+  const spotsLeft = Math.max(0, event.capacity - event.registrationCount);
+  const fillPercent = Math.min(
+    100,
+    Math.round((event.registrationCount / event.capacity) * 100)
+  );
+  const cardBg = darkenColor(event.themeColor || "#1e3a8a", 0.04);
 
   return (
     <div
@@ -148,11 +188,7 @@ export default function EventDetailPage() {
             {/* Description */}
             <Card
               className={"pt-0"}
-              style={{
-                backgroundColor: event.themeColor
-                  ? darkenColor(event.themeColor, 0.04)
-                  : "#1e3a8a",
-              }}
+              style={{ backgroundColor: cardBg }}
             >
               <CardContent className="pt-6">
                 <h2 className="text-2xl font-bold mb-4">About This Event</h2>
@@ -165,11 +201,7 @@ export default function EventDetailPage() {
             {/* Location Details */}
             <Card
               className={"pt-0"}
-              style={{
-                backgroundColor: event.themeColor
-                  ? darkenColor(event.themeColor, 0.04)
-                  : "#1e3a8a",
-              }}
+              style={{ backgroundColor: cardBg }}
             >
               <CardContent className="pt-6">
                 <h2 className="text-2xl font-bold mb-4 flex items-center gap-2">
@@ -178,15 +210,43 @@ export default function EventDetailPage() {
                 </h2>
 
                 <div className="space-y-3">
-                  <p className="font-medium">
-                    {event.city}, {event.state || event.country}
-                  </p>
+                  {event.locationType === "online" ? (
+                    <p className="font-medium flex items-center gap-2">
+                      <Globe className="w-4 h-4" /> Online event
+                      <span className="text-sm text-muted-foreground font-normal">
+                        (hosted from {event.city})
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="font-medium">
+                      {event.city}, {event.state || event.country}
+                    </p>
+                  )}
                   {event.address && (
                     <p className="text-sm text-muted-foreground">
                       {event.address}
                     </p>
                   )}
-                  {event.venue && (
+                  {event.locationType === "online" ? (
+                    registration || isOrganizer ? (
+                      event.venue && (
+                        <Button variant="outline" asChild className="gap-2">
+                          <a
+                            href={event.venue}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Join Online
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                        </Button>
+                      )
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        The meeting link is shown after you register.
+                      </p>
+                    )
+                  ) : event.venue && (
                     <Button variant="outline" asChild className="gap-2">
                       <a
                         href={event.venue}
@@ -205,17 +265,13 @@ export default function EventDetailPage() {
             {/* Organizer Info */}
             <Card
               className={"pt-0"}
-              style={{
-                backgroundColor: event.themeColor
-                  ? darkenColor(event.themeColor, 0.04)
-                  : "#1e3a8a",
-              }}
+              style={{ backgroundColor: cardBg }}
             >
               <CardContent className="pt-6">
                 <h2 className="text-2xl font-bold mb-4">Organizer</h2>
                 <div className="flex items-center gap-3">
                   <Avatar className="w-12 h-12">
-                    <AvatarImage src="" />
+                    <AvatarImage src={event.organizerImageUrl || ""} />
                     <AvatarFallback>
                       {event.organizerName.charAt(0).toUpperCase()}
                     </AvatarFallback>
@@ -235,11 +291,7 @@ export default function EventDetailPage() {
           <div className="lg:sticky lg:top-24 h-fit">
             <Card
               className={`overflow-hidden py-0`}
-              style={{
-                backgroundColor: event.themeColor
-                  ? darkenColor(event.themeColor, 0.04)
-                  : "#1e3a8a",
-              }}
+              style={{ backgroundColor: cardBg }}
             >
               <CardContent className="p-6 space-y-4">
                 {/* Price */}
@@ -270,6 +322,17 @@ export default function EventDetailPage() {
                       {event.registrationCount} / {event.capacity}
                     </p>
                   </div>
+                  <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-linear-to-r from-pink-500 to-orange-500 transition-all"
+                      style={{ width: `${fillPercent}%` }}
+                    />
+                  </div>
+                  {!isEventPast && !isEventFull && spotsLeft <= 10 && (
+                    <p className="text-xs text-orange-300">
+                      Only {spotsLeft} spot{spotsLeft === 1 ? "" : "s"} left!
+                    </p>
+                  )}
 
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-muted-foreground">
@@ -295,7 +358,15 @@ export default function EventDetailPage() {
                 <Separator />
 
                 {/* Registration Button */}
-                {registration ? (
+                {isOrganizer ? (
+                  <Button
+                    className="w-full gap-2"
+                    onClick={() => router.push(`/my-events/${event._id}`)}
+                  >
+                    <Settings className="w-4 h-4" />
+                    Manage Event
+                  </Button>
+                ) : registration ? (
                   <div className="space-y-3">
                     <div className="flex items-center gap-2 text-green-600 bg-green-50 p-3 rounded-lg">
                       <CheckCircle className="w-5 h-5" />
@@ -319,17 +390,27 @@ export default function EventDetailPage() {
                   <Button className="w-full" disabled>
                     Event Full
                   </Button>
-                ) : isOrganizer ? (
-                  <Button
-                    className="w-full"
-                    onClick={() => router.push(`/events/${event.slug}/manage`)}
-                  >
-                    Manage Event
-                  </Button>
                 ) : (
                   <Button className="w-full gap-2" onClick={handleRegister}>
                     <Ticket className="w-4 h-4" />
                     Register for Event
+                  </Button>
+                )}
+
+                {!isEventPast && (
+                  <Button
+                    variant="outline"
+                    className="w-full gap-2"
+                    onClick={() =>
+                      window.open(
+                        googleCalendarUrl(event),
+                        "_blank",
+                        "noopener,noreferrer"
+                      )
+                    }
+                  >
+                    <CalendarPlus className="w-4 h-4" />
+                    Add to Google Calendar
                   </Button>
                 )}
 

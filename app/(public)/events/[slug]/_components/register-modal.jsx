@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Ticket, CheckCircle } from "lucide-react";
-import { useConvexMutation } from "@/hooks/use-convex-query";
+import { useConvexMutation, getErrorMessage } from "@/hooks/use-convex-query";
 import { api } from "@/convex/_generated/api";
 import { toast } from "sonner";
 import { useUser } from "@clerk/nextjs";
@@ -40,18 +40,22 @@ export default function RegisterModal({ event, isOpen, onClose }) {
       toast.error("Please fill in all fields");
       return;
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      toast.error("Please enter a valid email address");
+      return;
+    }
 
     try {
       await registerForEvent({
         eventId: event._id,
-        attendeeName: name,
-        attendeeEmail: email,
+        attendeeName: name.trim(),
+        attendeeEmail: email.trim(),
       });
 
       setIsSuccess(true);
       toast.success("Registration successful! 🎉");
     } catch (error) {
-      toast.error(error.message || "Registration failed");
+      toast.error(getErrorMessage(error, "Registration failed"));
     }
   };
 
@@ -147,8 +151,8 @@ export default function RegisterModal({ event, isOpen, onClose }) {
 
           {/* Terms */}
           <p className="text-xs text-muted-foreground">
-            By registering, you agree to receive event updates and reminders via
-            email.
+            Your name and email are shared with the event organizer for
+            check-in.
           </p>
 
           {/* Actions */}
