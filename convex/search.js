@@ -1,26 +1,26 @@
 import { query } from "./_generated/server";
 import { v } from "convex/values";
+import { toPublicEvent } from "./lib/validation";
 
-// Search events by title
+// Search upcoming events by title
 export const searchEvents = query({
   args: {
     query: v.string(),
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    if (!args.query || args.query.trim().length < 2) {
-      return [];
-    }
+    const text = args.query.trim().slice(0, 100);
+    if (text.length < 2) return [];
 
+    const limit = Math.min(Math.max(args.limit ?? 5, 1), 20);
     const now = Date.now();
 
-    // Search by title
-    const searchResults = await ctx.db
+    const results = await ctx.db
       .query("events")
-      .withSearchIndex("search_title", (q) => q.search("title", args.query))
-      .filter((q) => q.gte(q.field("startDate"), now))
-      .take(args.limit ?? 5);
+      .withSearchIndex("search_title", (q) => q.search("title", text))
+      .filter((q) => q.gte(q.field("endDate"), now))
+      .take(limit);
 
-    return searchResults;
+    return results.map(toPublicEvent);
   },
 });

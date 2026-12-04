@@ -17,6 +17,9 @@ Eventra is a full-stack event management platform where organizers can create, p
 - **Organizer dashboard** — live capacity tracking, check-in rate, and a searchable/exportable attendee list
 - **QR check-in system** — organizers scan attendee QR codes (or check in manually) to verify entries in real time
 - **Auto-sourced cover images** — relevant event images pulled from Unsplash
+- **Online & in-person events** — meeting links are only revealed to registered attendees
+- **Continuous QR check-in** — scan attendees one after another, manual ticket-ID entry, undo check-in
+- **Downloadable tickets & Google Calendar** — save your QR ticket as an image, add the event to your calendar
 
 ---
 
@@ -67,9 +70,20 @@ CLERK_JWT_ISSUER_DOMAIN=
 
 NEXT_PUBLIC_UNSPLASH_ACCESS_KEY=
 GEMINI_API_KEY=
+# Optional: comma-separated Gemini models to try in order
+# GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.5-flash
 ```
 
 > Clerk's JWT issuer domain must be created under the **same Clerk application** as your publishable/secret keys — check Clerk Dashboard → Configure → Developers → JWT Templates → create a **Convex** template, and copy the Issuer URL from there.
+
+#### Pro plan (optional)
+Pro status is checked **on the server** from the Clerk JWT. To give a user Pro, add this claim to the Clerk **convex** JWT template:
+
+```json
+{ "plan": "{{user.public_metadata.plan}}" }
+```
+
+and set `public_metadata.plan = "pro"` on that user in Clerk. Without the claim, every user is on the Free plan (1 event).
 
 ### 4. Run Convex
 In one terminal:
@@ -94,6 +108,15 @@ Visit [http://localhost:3000](http://localhost:3000).
 - **Database:** Three core Convex tables — `users`, `events`, `registrations` — with indexes for organizer lookups, category filtering, slug lookups, and full-text search on event titles.
 - **AI generation:** A Next.js API route (`/api/generate-event`) sends a structured prompt to Gemini and parses the JSON response into form fields, with automatic retry/model-fallback on transient AI service errors.
 - **Check-in:** Each registration gets a unique ticket ID rendered as a QR code; check-in verifies the scanned ID against the database before marking attendance, preventing duplicate or invalid entries.
+
+---
+
+## 🔒 Security notes
+
+- All limits (free-event quota, Pro colors) and all input validation are enforced in Convex mutations, not just in the UI
+- Ticket IDs are random UUIDs (not guessable); a ticket only checks in at its own event, and cancelled tickets are rejected
+- The AI endpoint requires sign-in, is rate-limited per user (10 requests / 10 min), caps prompt length, and sanitizes the model's output
+- Exported CSVs are protected against spreadsheet formula injection
 
 ---
 

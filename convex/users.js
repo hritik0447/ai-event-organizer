@@ -1,6 +1,23 @@
-import { internal } from "./_generated/api";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
+import { getCurrentUserOrNull, getCurrentUserOrThrow } from "./lib/auth";
+import { CATEGORY_IDS, assert, cleanString } from "./lib/validation";
+
+const locationValidator = v.object({
+  city: v.string(),
+  state: v.optional(v.string()),
+  country: v.string(),
+});
+
+function cleanLocation(location) {
+  return {
+    city: cleanString(location.city, { field: "City", min: 1, max: 100 }),
+    state: location.state
+      ? cleanString(location.state, { field: "State", max: 100 })
+      : undefined,
+    country: cleanString(location.country, { field: "Country", min: 1, max: 100 }),
+  };
+}
 
 // Store or update user from Clerk
 export const store = mutation({
@@ -11,7 +28,6 @@ export const store = mutation({
       throw new Error("Called storeUser without authentication present");
     }
 
-    // Check if we've already stored this identity before
     const user = await ctx.db
       .query("users")
       .withIndex("by_token", (q) =>
@@ -20,14 +36,12 @@ export const store = mutation({
       .unique();
 
     if (user !== null) {
-      // If we've seen this identity before but details changed, update them
+      // Only patch fields that actually changed
       const updates = {};
-      if (user.name !== identity.name) {
-        updates.name = identity.name ?? "Anonymous";
-      }
-      if (user.email !== identity.email) {
-        updates.email = identity.email ?? "";
-      }
+      const name = identity.name ?? "Anonymous";
+      const email = identity.email ?? "";
+      if (user.name !== name) updates.name = name;
+      if (user.email !== email) updates.email = email;
       if (user.imageUrl !== identity.pictureUrl) {
         updates.imageUrl = identity.pictureUrl;
       }
@@ -40,7 +54,6 @@ export const store = mutation({
       return user._id;
     }
 
-    // If it's a new identity, create a new user with defaults
     return await ctx.db.insert("users", {
       email: identity.email ?? "",
       tokenIdentifier: identity.tokenIdentifier,
@@ -54,50 +67,52 @@ export const store = mutation({
   },
 });
 
-// Get current authenticated user
+// Get current authenticated user (null when signed out)
 export const getCurrentUser = query({
+  args: {},
   handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) {
-      return null;
-    }
-
-    // 🔹 Lookup by tokenIdentifier
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_token", (q) =>
-        q.eq("tokenIdentifier", identity.tokenIdentifier)
-      )
-      .unique();
-
-    if (!user) {
-      return null;
-    }
-
-    return user;
+    return await getCurrentUserOrNull(ctx);
   },
 });
 
 // Complete onboarding (attendee preferences)
 export const completeOnboarding = mutation({
   args: {
-    location: v.object({
-      city: v.string(),
-      state: v.optional(v.string()), // Added state field
-      country: v.string(),
-    }),
-    interests: v.array(v.string()), // Min 3 categories
+    location: locationValidator,
+    interests: v.array(v.string()),
   },
   handler: async (ctx, args) => {
-    const user = await ctx.runQuery(internal.users.getCurrentUser);
+    const user = await getCurrentUserOrThrow(ctx);
+
+    const interests = [...new Set(args.interests)];
+    assert(interests.length >= 3, "Please pick at least 3 interests");
+    assert(
+      interests.every((i) => CATEGORY_IDS.includes(i)),
+      "Invalid interest selected"
+    );
 
     await ctx.db.patch(user._id, {
-      location: args.location,
-      interests: args.interests,
+      location: cleanLocation(args.location),
+      interests,
       hasCompletedOnboarding: true,
       updatedAt: Date.now(),
     });
 
+    return user._id;
+  },
+});
+
+// Update only the saved location (used by the header location picker).
+// Previously the header re-ran completeOnboarding, which silently did nothing
+// for users who hadn't finished onboarding yet.
+export const updateLocation = mutation({
+  args: { location: locationValidator },
+  handler: async (ctx, args) => {
+    const user = await getCurrentUserOrThrow(ctx);
+    await ctx.db.patch(user._id, {
+      location: cleanLocation(args.location),
+      updatedAt: Date.now(),
+    });
     return user._id;
   },
 });

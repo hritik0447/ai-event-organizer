@@ -8,8 +8,12 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { format } from "date-fns";
 import { State, City } from "country-state-city";
-import { CalendarIcon, Loader2, Sparkles } from "lucide-react";
-import { useConvexMutation, useConvexQuery } from "@/hooks/use-convex-query";
+import { CalendarIcon, Globe, Loader2, MapPin, Sparkles } from "lucide-react";
+import {
+  useConvexMutation,
+  useConvexQuery,
+  getErrorMessage,
+} from "@/hooks/use-convex-query";
 import { api } from "@/convex/_generated/api";
 import { toast } from "sonner";
 import { useAuth } from "@clerk/nextjs";
@@ -42,28 +46,77 @@ import Image from "next/image";
 // HH:MM in 24h
 const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
-const eventSchema = z.object({
-  title: z.string().min(5, "Title must be at least 5 characters"),
-  description: z.string().min(20, "Description must be at least 20 characters"),
-  category: z.string().min(1, "Please select a category"),
-  startDate: z.date({ required_error: "Start date is required" }),
-  endDate: z.date({ required_error: "End date is required" }),
-  startTime: z.string().regex(timeRegex, "Start time must be HH:MM"),
-  endTime: z.string().regex(timeRegex, "End time must be HH:MM"),
-  locationType: z.enum(["physical", "online"]).default("physical"),
-  venue: z.string().url("Must be a valid URL").optional().or(z.literal("")),
-  address: z.string().optional(),
-  city: z.string().min(1, "City is required"),
-  state: z.string().optional(),
-  capacity: z.number().min(1, "Capacity must be at least 1"),
-  ticketType: z.enum(["free", "paid"]).default("free"),
-  ticketPrice: z.preprocess(
-    (val) => (val === "" || Number.isNaN(val) ? undefined : val),
-    z.number().optional(),
-  ),
-  coverImage: z.string().optional(),
-  themeColor: z.string().default("#1e3a8a"),
-});
+const DEFAULT_COLOR = "#1e3a8a";
+
+const eventSchema = z
+  .object({
+    title: z
+      .string()
+      .trim()
+      .min(5, "Title must be at least 5 characters")
+      .max(120, "Title must be at most 120 characters"),
+    description: z
+      .string()
+      .trim()
+      .min(20, "Description must be at least 20 characters")
+      .max(5000, "Description is too long"),
+    category: z.string().min(1, "Please select a category"),
+    startDate: z.date({ error: "Start date is required" }),
+    endDate: z.date({ error: "End date is required" }),
+    startTime: z.string().regex(timeRegex, "Pick a start time"),
+    endTime: z.string().regex(timeRegex, "Pick an end time"),
+    locationType: z.enum(["physical", "online"]),
+    venue: z.string().trim().optional(),
+    address: z.string().trim().max(300).optional(),
+    city: z.string().min(1, "City is required"),
+    state: z.string().min(1, "State is required"),
+    capacity: z
+      .number({ error: "Capacity is required" })
+      .int("Capacity must be a whole number")
+      .min(1, "Capacity must be at least 1")
+      .max(100000, "Capacity is too large"),
+    ticketType: z.enum(["free", "paid"]),
+    ticketPrice: z.preprocess(
+      (val) => (val === "" || Number.isNaN(val) ? undefined : val),
+      z.number().positive("Price must be greater than 0").optional()
+    ),
+    coverImage: z.string().optional(),
+    themeColor: z.string(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.ticketType === "paid" && !data.ticketPrice) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["ticketPrice"],
+        message: "Enter a ticket price for paid events",
+      });
+    }
+    if (data.venue) {
+      let ok = false;
+      try {
+        ok = ["http:", "https:"].includes(new URL(data.venue).protocol);
+      } catch {}
+      if (!ok) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["venue"],
+          message: "Must be a valid link starting with https://",
+        });
+      }
+    } else if (data.locationType === "online") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["venue"],
+        message: "Online events need a meeting link",
+      });
+    }
+  });
+
+const startOfToday = () => {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+};
 
 export default function CreateEventPage() {
   const router = useRouter();
@@ -93,7 +146,9 @@ export default function CreateEventPage() {
       locationType: "physical",
       ticketType: "free",
       capacity: 50,
-      themeColor: "#1e3a8a",
+      themeColor: DEFAULT_COLOR,
+      venue: "",
+      address: "",
       category: "",
       state: "",
       city: "",
@@ -108,6 +163,7 @@ export default function CreateEventPage() {
   const startDate = watch("startDate");
   const endDate = watch("endDate");
   const coverImage = watch("coverImage");
+  const locationType = watch("locationType");
 
   const indianStates = useMemo(() => State.getStatesOfCountry("IN"), []);
   const cities = useMemo(() => {
@@ -119,13 +175,13 @@ export default function CreateEventPage() {
 
   // Color presets - show all for Pro, only default for Free
   const colorPresets = [
-    "#1e3a8a", // Default color (always available)
+    DEFAULT_COLOR, // Default color (always available)
     ...(hasPro ? ["#4c1d95", "#065f46", "#92400e", "#7f1d1d", "#831843"] : []),
   ];
 
   const handleColorClick = (color) => {
     // If not default color and user doesn't have Pro
-    if (color !== "#1e3a8a" && !hasPro) {
+    if (color !== DEFAULT_COLOR && !hasPro) {
       setUpgradeReason("color");
       setShowUpgradeModal(true);
       return;
@@ -150,6 +206,10 @@ export default function CreateEventPage() {
         toast.error("Please select both date and time for start and end.");
         return;
       }
+      if (start.getTime() < Date.now()) {
+        toast.error("Start date/time must be in the future.");
+        return;
+      }
       if (end.getTime() <= start.getTime()) {
         toast.error("End date/time must be after start date/time.");
         return;
@@ -163,15 +223,15 @@ export default function CreateEventPage() {
       }
 
       // Check if trying to use custom color without Pro
-      if (data.themeColor !== "#1e3a8a" && !hasPro) {
+      if (data.themeColor !== DEFAULT_COLOR && !hasPro) {
         setUpgradeReason("color");
         setShowUpgradeModal(true);
         return;
       }
 
-      await createEvent({
-        title: data.title,
-        description: data.description,
+      const result = await createEvent({
+        title: data.title.trim(),
+        description: data.description.trim(),
         category: data.category,
         tags: [data.category],
         startDate: start.getTime(),
@@ -185,26 +245,45 @@ export default function CreateEventPage() {
         country: "India",
         capacity: data.capacity,
         ticketType: data.ticketType,
-        ticketPrice: data.ticketPrice || undefined,
+        ticketPrice:
+          data.ticketType === "paid" ? data.ticketPrice : undefined,
         coverImage: data.coverImage || undefined,
         themeColor: data.themeColor,
-        hasPro,
       });
 
       toast.success("Event created successfully! 🎉");
-      router.push("/my-events");
+      router.push(
+        result?.eventId ? `/my-events/${result.eventId}` : "/my-events"
+      );
     } catch (error) {
-      toast.error(error.message || "Failed to create event");
+      const message = getErrorMessage(error, "Failed to create event");
+      if (message.toLowerCase().includes("upgrade")) {
+        setUpgradeReason(message.includes("color") ? "color" : "limit");
+        setShowUpgradeModal(true);
+      }
+      toast.error(message);
     }
   };
 
   const handleAIGenerate = (generatedData) => {
-    setValue("title", generatedData.title);
-    setValue("description", generatedData.description);
-    setValue("category", generatedData.category);
-    setValue("capacity", generatedData.suggestedCapacity);
-    setValue("ticketType", generatedData.suggestedTicketType);
-    toast.success("Event details filled! Customize as needed.");
+    const opts = { shouldValidate: true, shouldDirty: true };
+    if (generatedData.title) setValue("title", generatedData.title, opts);
+    if (generatedData.description)
+      setValue("description", generatedData.description, opts);
+    if (generatedData.category)
+      setValue("category", generatedData.category, opts);
+    if (generatedData.suggestedCapacity)
+      setValue("capacity", generatedData.suggestedCapacity, opts);
+    if (generatedData.suggestedTicketType) {
+      setValue("ticketType", generatedData.suggestedTicketType, opts);
+      if (
+        generatedData.suggestedTicketType === "paid" &&
+        generatedData.suggestedTicketPrice
+      ) {
+        setValue("ticketPrice", generatedData.suggestedTicketPrice, opts);
+      }
+    }
+    toast.success("Event details filled! Review and customize below.");
   };
 
   return (
@@ -264,7 +343,7 @@ export default function CreateEventPage() {
                   key={color}
                   type="button"
                   className={`w-10 h-10 rounded-full border-2 transition-all ${
-                    !hasPro && color !== "#1e3a8a"
+                    !hasPro && color !== DEFAULT_COLOR
                       ? "opacity-40 cursor-not-allowed"
                       : "hover:scale-110"
                   }`}
@@ -274,7 +353,7 @@ export default function CreateEventPage() {
                   }}
                   onClick={() => handleColorClick(color)}
                   title={
-                    !hasPro && color !== "#1e3a8a"
+                    !hasPro && color !== DEFAULT_COLOR
                       ? "Upgrade to Pro for custom colors"
                       : ""
                   }
@@ -339,7 +418,13 @@ export default function CreateEventPage() {
                     <Calendar
                       mode="single"
                       selected={startDate}
-                      onSelect={(date) => setValue("startDate", date)}
+                      onSelect={(date) => {
+                        setValue("startDate", date, { shouldValidate: true });
+                        if (!endDate || (date && endDate < date)) {
+                          setValue("endDate", date, { shouldValidate: true });
+                        }
+                      }}
+                      disabled={(date) => date < startOfToday()}
                     />
                   </PopoverContent>
                 </Popover>
@@ -359,7 +444,7 @@ export default function CreateEventPage() {
             {/* End */}
             <div className="space-y-2">
               <Label className="text-sm">End</Label>
-              <div className="grid grid-cols-[1fr_auto] gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
                 <Popover>
                   <PopoverTrigger asChild>
                     <Button
@@ -374,8 +459,10 @@ export default function CreateEventPage() {
                     <Calendar
                       mode="single"
                       selected={endDate}
-                      onSelect={(date) => setValue("endDate", date)}
-                      disabled={(date) => date < (startDate || new Date())}
+                      onSelect={(date) =>
+                        setValue("endDate", date, { shouldValidate: true })
+                      }
+                      disabled={(date) => date < (startDate || startOfToday())}
                     />
                   </PopoverContent>
                 </Popover>
@@ -422,7 +509,35 @@ export default function CreateEventPage() {
           {/* Location */}
           <div className="space-y-3">
             <Label className="text-sm">Location</Label>
-            <div className="grid grid-cols-2 gap-4">
+
+            <Controller
+              control={control}
+              name="locationType"
+              render={({ field }) => (
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { value: "physical", label: "In person", Icon: MapPin },
+                    { value: "online", label: "Online", Icon: Globe },
+                  ].map(({ value, label, Icon }) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => field.onChange(value)}
+                      className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
+                        field.value === value
+                          ? "border-white bg-white/10 font-medium"
+                          : "border-white/20 opacity-70 hover:opacity-100"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Controller
                 control={control}
                 name="state"
@@ -475,23 +590,36 @@ export default function CreateEventPage() {
                 )}
               />
             </div>
+            {(errors.state || errors.city) && (
+              <p className="text-sm text-red-400">
+                {errors.state?.message || errors.city?.message}
+              </p>
+            )}
 
             <div className="space-y-2 mt-6">
-              <Label className="text-sm">Venue Details</Label>
+              <Label className="text-sm">
+                {locationType === "online" ? "Meeting Link" : "Venue Details"}
+              </Label>
 
               <Input
                 {...register("venue")}
-                placeholder="Venue link (Google Maps Link)"
+                placeholder={
+                  locationType === "online"
+                    ? "Meeting link (Google Meet / Zoom / YouTube Live)"
+                    : "Venue link (Google Maps link, optional)"
+                }
                 type="url"
               />
               {errors.venue && (
                 <p className="text-sm text-red-400">{errors.venue.message}</p>
               )}
 
-              <Input
-                {...register("address")}
-                placeholder="Full address / street / building (optional)"
-              />
+              {locationType === "physical" && (
+                <Input
+                  {...register("address")}
+                  placeholder="Full address / street / building (optional)"
+                />
+              )}
             </div>
           </div>
 
@@ -519,7 +647,6 @@ export default function CreateEventPage() {
                   type="radio"
                   value="free"
                   {...register("ticketType")}
-                  defaultChecked
                 />{" "}
                 Free
               </label>
@@ -530,11 +657,23 @@ export default function CreateEventPage() {
             </div>
 
             {ticketType === "paid" && (
-              <Input
-                type="number"
-                placeholder="Ticket price ₹"
-                {...register("ticketPrice", { valueAsNumber: true })}
-              />
+              <>
+                <Input
+                  type="number"
+                  min={1}
+                  step="1"
+                  placeholder="Ticket price ₹"
+                  {...register("ticketPrice", { valueAsNumber: true })}
+                />
+                <p className="text-xs opacity-70">
+                  Attendees pay at the venue. No online payment is collected.
+                </p>
+                {errors.ticketPrice && (
+                  <p className="text-sm text-red-400">
+                    {errors.ticketPrice.message}
+                  </p>
+                )}
+              </>
             )}
           </div>
 
@@ -543,6 +682,7 @@ export default function CreateEventPage() {
             <Label className="text-sm">Capacity</Label>
             <Input
               type="number"
+              min={1}
               {...register("capacity", { valueAsNumber: true })}
               placeholder="Ex: 100"
             />
@@ -550,12 +690,10 @@ export default function CreateEventPage() {
               <p className="text-sm text-red-400">{errors.capacity.message}</p>
             )}
           </div>
-                  {Object.keys(errors).length > 0 && (
-            <pre className="text-red-500 text-xs bg-red-950 p-4 rounded">
-              {Object.entries(errors)
-                .map(([field, err]) => `${field}: ${err?.message || "invalid"}`)
-                .join("\n")}
-            </pre>
+          {Object.keys(errors).length > 0 && (
+            <p className="text-sm text-red-400">
+              Please fix the highlighted fields above.
+            </p>
           )}
 
           {/* Submit */}

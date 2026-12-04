@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { notFound } from "next/navigation";
 import Image from "next/image";
@@ -19,8 +19,14 @@ import {
   Download,
   Search,
   Eye,
+  Share2,
+  Ban,
 } from "lucide-react";
-import { useConvexQuery, useConvexMutation } from "@/hooks/use-convex-query";
+import {
+  useConvexQuery,
+  useConvexMutation,
+  getErrorMessage,
+} from "@/hooks/use-convex-query";
 import { api } from "@/convex/_generated/api";
 import { toast } from "sonner";
 
@@ -42,6 +48,12 @@ export default function EventDashboardPage() {
   const [activeTab, setActiveTab] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [showQRScanner, setShowQRScanner] = useState(false);
+  // Re-render every minute so "time left" / "check-in open" stay current
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
 
   // Fetch event dashboard data
   const { data: dashboardData, isLoading } = useConvexQuery(
@@ -55,7 +67,7 @@ export default function EventDashboardPage() {
 
   // Delete event mutation
   const { mutate: deleteEvent, isLoading: isDeleting } = useConvexMutation(
-    api.dashboard.deleteEvent
+    api.events.deleteEvent
   );
 
   const handleDelete = async () => {
@@ -70,7 +82,7 @@ export default function EventDashboardPage() {
       toast.success("Event deleted successfully");
       router.push("/my-events");
     } catch (error) {
-      toast.error(error.message || "Failed to delete event");
+      toast.error(getErrorMessage(error, "Failed to delete event"));
     }
   };
 
@@ -80,6 +92,14 @@ export default function EventDashboardPage() {
       return;
     }
 
+    // Quote every cell, escape quotes, and neutralise spreadsheet formulas
+    // (a name like "=HYPERLINK(...)" would otherwise execute in Excel).
+    const cell = (value) => {
+      let str = String(value ?? "");
+      if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+
     const csvContent = [
       [
         "Name",
@@ -87,7 +107,8 @@ export default function EventDashboardPage() {
         "Registered At",
         "Checked In",
         "Checked In At",
-        "QR Code",
+        "Status",
+        "Ticket ID",
       ],
       ...registrations.map((reg) => [
         reg.attendeeName,
@@ -95,19 +116,38 @@ export default function EventDashboardPage() {
         new Date(reg.registeredAt).toLocaleString(),
         reg.checkedIn ? "Yes" : "No",
         reg.checkedInAt ? new Date(reg.checkedInAt).toLocaleString() : "-",
+        reg.status,
         reg.qrCode,
       ]),
     ]
-      .map((row) => row.join(","))
-      .join("\n");
+      .map((row) => row.map(cell).join(","))
+      .join("\r\n");
 
-    const blob = new Blob([csvContent], { type: "text/csv" });
+    // BOM so Excel opens Hindi / non-ASCII names correctly
+    const blob = new Blob(["\uFEFF" + csvContent], {
+      type: "text/csv;charset=utf-8",
+    });
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${dashboardData?.event.title || "event"}_registrations.csv`;
+    const safeTitle = (dashboardData?.event.title || "event")
+      .replace(/[^a-z0-9]+/gi, "_")
+      .slice(0, 50);
+    a.download = `${safeTitle}_registrations.csv`;
     a.click();
+    window.URL.revokeObjectURL(url);
     toast.success("CSV exported successfully");
+  };
+
+  const handleCopyLink = async () => {
+    if (!dashboardData) return;
+    const url = `${window.location.origin}/events/${dashboardData.event.slug}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Event link copied!");
+    } catch {
+      toast.error("Couldn't copy the link");
+    }
   };
 
   if (isLoading || loadingRegistrations) {
@@ -124,18 +164,32 @@ export default function EventDashboardPage() {
 
   const { event, stats } = dashboardData;
 
+  // Time-based state is computed here, in the organizer's own timezone
+  const isEventPast = event.endDate < now;
+  const hasStarted = event.startDate <= now;
+  const hoursUntilEvent = Math.max(
+    0,
+    Math.floor((event.startDate - now) / (1000 * 60 * 60))
+  );
+  // Allow check-in from 3 hours before start until the event ends
+  const isCheckInOpen = !isEventPast && event.startDate - now <= 3 * 60 * 60 * 1000;
+
   // Filter registrations based on active tab and search
+  const q = searchQuery.trim().toLowerCase();
   const filteredRegistrations = registrations?.filter((reg) => {
     const matchesSearch =
-      reg.attendeeName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      reg.attendeeEmail.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      reg.qrCode.toLowerCase().includes(searchQuery.toLowerCase());
+      !q ||
+      reg.attendeeName.toLowerCase().includes(q) ||
+      reg.attendeeEmail.toLowerCase().includes(q) ||
+      reg.qrCode.toLowerCase().includes(q);
 
     if (activeTab === "all") return matchesSearch && reg.status === "confirmed";
     if (activeTab === "checked-in")
       return matchesSearch && reg.checkedIn && reg.status === "confirmed";
     if (activeTab === "pending")
       return matchesSearch && !reg.checkedIn && reg.status === "confirmed";
+    if (activeTab === "cancelled")
+      return matchesSearch && reg.status === "cancelled";
 
     return matchesSearch;
   });
@@ -204,6 +258,15 @@ export default function EventDashboardPage() {
             <Button
               variant="outline"
               size="sm"
+              onClick={handleCopyLink}
+              className="gap-2 flex-1"
+            >
+              <Share2 className="w-4 h-4" />
+              Share
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               onClick={handleDelete}
               disabled={isDeleting}
               className="text-red-500 hover:text-red-600 gap-2 flex-1"
@@ -214,8 +277,8 @@ export default function EventDashboardPage() {
           </div>
         </div>
 
-        {/* Quick Actions - Show QR Scanner if event is today */}
-        {stats.isEventToday && !stats.isEventPast && (
+        {/* Quick Actions - QR scanner opens shortly before the event */}
+        {isCheckInOpen ? (
           <Button
             size="lg"
             // variant="outline"
@@ -225,6 +288,13 @@ export default function EventDashboardPage() {
             <QrCode className="w-6 h-6" />
             Scan QR Code to Check-In
           </Button>
+        ) : (
+          !isEventPast && (
+            <p className="mb-8 text-sm text-muted-foreground">
+              QR check-in opens 3 hours before the event starts. You can still
+              check people in manually from the list below.
+            </p>
+          )
         )}
 
         {/* Stats Grid */}
@@ -262,8 +332,12 @@ export default function EventDashboardPage() {
                   <TrendingUp className="w-6 h-6 text-blue-600" />
                 </div>
                 <div>
-                  <p className="text-2xl font-bold">₹{stats.totalRevenue}</p>
-                  <p className="text-sm text-muted-foreground">Revenue</p>
+                  <p className="text-2xl font-bold">
+                    ₹{stats.collectedRevenue.toLocaleString("en-IN")}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    Collected of ₹{stats.expectedRevenue.toLocaleString("en-IN")}
+                  </p>
                 </div>
               </CardContent>
             </Card>
@@ -288,26 +362,70 @@ export default function EventDashboardPage() {
               </div>
               <div>
                 <p className="text-2xl font-bold">
-                  {stats.isEventPast
+                  {isEventPast
                     ? "Ended"
-                    : stats.hoursUntilEvent > 24
-                      ? `${Math.floor(stats.hoursUntilEvent / 24)}d`
-                      : `${stats.hoursUntilEvent}h`}
+                    : hasStarted
+                      ? "Live"
+                      : hoursUntilEvent >= 24
+                        ? `${Math.floor(hoursUntilEvent / 24)}d`
+                        : `${hoursUntilEvent}h`}
                 </p>
                 <p className="text-sm text-muted-foreground">
-                  {stats.isEventPast ? "Event Over" : "Time Left"}
+                  {isEventPast
+                    ? "Event Over"
+                    : hasStarted
+                      ? "Happening now"
+                      : "Time Left"}
                 </p>
               </div>
             </CardContent>
           </Card>
         </div>
 
+        {/* Capacity / check-in progress */}
+        <Card className="py-0 mb-8">
+          <CardContent className="p-4 space-y-3">
+            <div>
+              <div className="flex justify-between text-sm mb-1">
+                <span className="text-muted-foreground">Capacity filled</span>
+                <span>
+                  {Math.min(
+                    100,
+                    Math.round((stats.totalRegistrations / stats.capacity) * 100)
+                  )}
+                  %
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-muted overflow-hidden">
+                <div
+                  className="h-full bg-purple-500 transition-all"
+                  style={{
+                    width: `${Math.min(100, (stats.totalRegistrations / stats.capacity) * 100)}%`,
+                  }}
+                />
+              </div>
+            </div>
+            <div>
+              <div className="flex justify-between text-sm mb-1">
+                <span className="text-muted-foreground">Checked in</span>
+                <span>{stats.checkInRate}%</span>
+              </div>
+              <div className="h-2 rounded-full bg-muted overflow-hidden">
+                <div
+                  className="h-full bg-green-500 transition-all"
+                  style={{ width: `${stats.checkInRate}%` }}
+                />
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
         {/* Attendee Management */}
         <h2 className="text-2xl font-bold mb-4">Attendee Management</h2>
 
         {/* Tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="mb-4">
+          <TabsList className="mb-4 flex-wrap h-auto">
             <TabsTrigger value="all">
               All ({stats.totalRegistrations})
             </TabsTrigger>
@@ -317,10 +435,16 @@ export default function EventDashboardPage() {
             <TabsTrigger value="pending">
               Pending ({stats.pendingCount})
             </TabsTrigger>
+            {stats.cancelledCount > 0 && (
+              <TabsTrigger value="cancelled" className="gap-1">
+                <Ban className="w-3 h-3" />
+                Cancelled ({stats.cancelledCount})
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {/* Search and Actions */}
-          <div className="flex gap-3 mb-4">
+          <div className="flex flex-col sm:flex-row gap-3 mb-4">
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
               <Input
@@ -361,6 +485,7 @@ export default function EventDashboardPage() {
       {/* QR Scanner Modal */}
       {showQRScanner && (
         <QRScannerModal
+          eventId={eventId}
           isOpen={showQRScanner}
           onClose={() => setShowQRScanner(false)}
         />
